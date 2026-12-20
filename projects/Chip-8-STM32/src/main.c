@@ -4,6 +4,8 @@
 #include "stm32f411xe.h"
 #include "stm32f4xx.h"
 #include "uart.h"
+#include "clock.h"
+#include "timebase.h"
 #include "../../Chip-8/core/chip8.h"
 #include "../../Chip-8/core/keypad.h"
 #include "roms.h"
@@ -42,40 +44,6 @@
 #define STRIP_BYTES (CHIP8_DISP_W * SCALE * 2 * SCALE)
 
 static Chip8 chip;
-
-static int clock_init_100mhz(void)
-{
-    RCC->APB1ENR |= RCC_APB1ENR_PWREN;
-    (void)RCC->APB1ENR;
-    PWR->CR |= PWR_CR_VOS;
-
-    FLASH->ACR = FLASH_ACR_LATENCY_3WS | FLASH_ACR_PRFTEN | FLASH_ACR_ICEN | FLASH_ACR_DCEN;
-    if ((FLASH->ACR & FLASH_ACR_LATENCY) != FLASH_ACR_LATENCY_3WS)
-        return -1;
-
-    RCC->CFGR = (RCC->CFGR & ~(RCC_CFGR_HPRE | RCC_CFGR_PPRE1 | RCC_CFGR_PPRE2)) |
-                RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV2 | RCC_CFGR_PPRE2_DIV1;
-
-    uint32_t p = RCC->PLLCFGR;
-    p &= ~(RCC_PLLCFGR_PLLM | RCC_PLLCFGR_PLLN | RCC_PLLCFGR_PLLP | RCC_PLLCFGR_PLLQ |
-           RCC_PLLCFGR_PLLSRC);
-    p |= (8U << RCC_PLLCFGR_PLLM_Pos) | (100U << RCC_PLLCFGR_PLLN_Pos) |
-         (0U << RCC_PLLCFGR_PLLP_Pos) | (4U << RCC_PLLCFGR_PLLQ_Pos);
-    RCC->PLLCFGR = p;
-
-    RCC->CR |= RCC_CR_PLLON;
-    for (uint32_t t = 0; !(RCC->CR & RCC_CR_PLLRDY); t++)
-        if (t > 100000U)
-            return -2;
-
-    RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_SW) | RCC_CFGR_SW_PLL;
-    for (uint32_t t = 0; (RCC->CFGR & RCC_CFGR_SWS) != RCC_CFGR_SWS_PLL; t++)
-        if (t > 100000U)
-            return -3;
-
-    SystemCoreClock = 100000000U;
-    return 0;
-}
 
 // Tables to define Keypad pins
 typedef struct {
@@ -144,45 +112,6 @@ void kp_hw_tick(void)
 uint16_t kp_hw_mask(void)
 {
     return kp_mask;
-}
-
-volatile uint32_t ms_ticks;
-void SysTick_Handler(void)
-{
-    ms_ticks++;
-    kp_hw_tick();
-}
-
-static void delay_ms(uint32_t ms)
-{
-    uint32_t t = ms_ticks;
-    while ((uint32_t)(ms_ticks - t) < ms) {
-    }
-}
-
-volatile uint32_t tick60;
-
-void timer60_init(void)
-{
-    RCC->APB1ENR |= RCC_APB1ENR_TIM3EN;
-    (void)RCC->APB1ENR;
-
-    TIM3->PSC = 99;    // Prescaler gives 1MHz
-    TIM3->ARR = 16666; // Auto-reload at 59.9988 Hz
-    TIM3->EGR = TIM_EGR_UG;
-    TIM3->SR = 0;
-    TIM3->DIER |= TIM_DIER_UIE;
-    NVIC_EnableIRQ(TIM3_IRQn);
-
-    TIM3->CR1 |= TIM_CR1_CEN; // Enable counter
-}
-
-void TIM3_IRQHandler(void)
-{
-    if (TIM3->SR & TIM_SR_UIF) {
-        TIM3->SR = ~TIM_SR_UIF; // Clear flag
-        tick60++;
-    }
 }
 
 // Print display using UART
@@ -612,10 +541,9 @@ int main(void)
 {
     clock_init_100mhz();
 
-    timer60_init();
+    timebase_init();
+    timebase_set_hook(kp_hw_tick);
     kp_hw_init();
-    SysTick_Config(SystemCoreClock / 1000U);
-
     btn_init();
 
     const uart_config_t debug_uart = {
@@ -640,18 +568,18 @@ int main(void)
     start_rom(0);
 
     static uint32_t last_tick60;
-    uint32_t last_ms = ms_ticks;
+    uint32_t last_ms = millis();
     uint32_t cpu_acc = 0;
 
-    uint32_t start = ms_ticks;
+    uint32_t start = millis();
     bool reported = false;
 
     while (1) {
-        while (last_tick60 != tick60) {
+        while (last_tick60 != ticks60()) {
             last_tick60++;
             chip8_tick_timers(&chip);
         }
-        while (ms_ticks != last_ms) { // One millisecond has passed
+        while (millis() != last_ms) { // One millisecond has passed
             last_ms++;
             cpu_acc += 700;
             while (cpu_acc >= 1000) {
@@ -665,7 +593,7 @@ int main(void)
             }
             if (!reported && chip.display[0]) {
                 reported = true;
-                printf("Time elapsed: %lu ms\n", (unsigned long)(ms_ticks - start));
+                printf("Time elapsed: %lu ms\n", (unsigned long)(millis() - start));
             }
             switch (button_poll()) {
             case BTN_SHORT:
@@ -683,10 +611,10 @@ int main(void)
         // print_display(&chip);
         static uint32_t last_render;
         render_poll();
-        if (!render_busy() && chip.display_dirty && (uint32_t)(ms_ticks - last_render) >= 16) {
+        if (!render_busy() && chip.display_dirty && (uint32_t)(millis() - last_render) >= 16) {
             if (render_start(&chip)) {
-                printf("Time to render: %lu ms\n", (unsigned long)(ms_ticks - last_render));
-                last_render = ms_ticks;
+                printf("Time to render: %lu ms\n", (unsigned long)(millis() - last_render));
+                last_render = millis();
             }
         }
 
