@@ -9,10 +9,9 @@
 #include "spi_tft.h"
 #include "render.h"
 #include "keypad_hw.h"
+#include "button.h"
 #include "../../Chip-8/core/chip8.h"
 #include "roms.h"
-
-#define BTN_PIN 0 // PA0
 
 static Chip8 chip;
 
@@ -44,37 +43,11 @@ const keypad_config_t debug_keypad = {
     .kp_cols = {{GPIOE, 14}, {GPIOE, 12}, {GPIOE, 10}, {GPIOE, 8}},
 };
 
-static void btn_init(void)
-{
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN; // Clock on for GPIOA
-    (void)RCC->AHB1ENR;                  // Short settle delay
-
-    GPIOA->MODER &= ~(3U << (BTN_PIN * 2)); // Set BTN bits to 00 (Input)
-}
-
-typedef enum { BTN_NONE, BTN_SHORT, BTN_LONG } btn_event_t;
-
-static btn_event_t button_poll(void) // Call once per ms
-{
-    static uint16_t held;
-    static bool long_sent;
-    bool down = GPIOA->IDR & 1U;
-
-    if (down) {
-        if (held < 0xFFFF)
-            held++;
-        if (held == 500 && !long_sent) {
-            long_sent = true;
-            return BTN_LONG;
-        }
-    } else {
-        btn_event_t e = (held >= 30 && held < 500) ? BTN_SHORT : BTN_NONE;
-        held = 0;
-        long_sent = false;
-        return e;
-    }
-    return BTN_NONE;
-}
+// Define User button pin
+const button_config_t debug_btn = {
+    .gpio_port = GPIOA,
+    .pin = 0,
+};
 
 static size_t rom_index;
 
@@ -107,7 +80,7 @@ int main(void)
     timebase_set_hook(kp_hw_tick);
     timebase_init();
 
-    btn_init();
+    btn_init(&debug_btn);
 
     uart_init(&debug_uart);
     uart_puts("\x1b[2J");

@@ -7,6 +7,7 @@
 void enable_gpio_clock(GPIO_TypeDef *port);
 void config_af_pin(GPIO_TypeDef *port, uint8_t pin, uint8_t af);
 void set_speed(GPIO_TypeDef *port, uint8_t pin, uint32_t mode);
+void gpio_config_input(GPIO_TypeDef *port, uint8_t pin);
 void gpio_config_output(GPIO_TypeDef *port, uint8_t pin);
 void gpio_input_pullup(GPIO_TypeDef *p, uint8_t pin);
 void gpio_output_od(GPIO_TypeDef *p, uint8_t pin);

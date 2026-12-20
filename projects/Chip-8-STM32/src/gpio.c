@@ -41,6 +41,11 @@ void set_speed(GPIO_TypeDef *port, uint8_t pin, uint32_t mode)
     port->OSPEEDR |= (mode << (pin * 2));
 }
 
+void gpio_config_input(GPIO_TypeDef *port, uint8_t pin)
+{
+    port->MODER &= ~(3U << (pin * 2)); // Set BTN bits to 00 (Input)
+}
+
 void gpio_config_output(GPIO_TypeDef *port, uint8_t pin)
 {
     set_mode(port, pin, 1U);
