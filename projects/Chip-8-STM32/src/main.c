@@ -3,73 +3,46 @@
 #include <string.h>
 #include "stm32f411xe.h"
 #include "stm32f4xx.h"
-#include "gpio.h"
 #include "uart.h"
 #include "clock.h"
 #include "timebase.h"
 #include "spi_tft.h"
 #include "render.h"
+#include "keypad_hw.h"
 #include "../../Chip-8/core/chip8.h"
-#include "../../Chip-8/core/keypad.h"
 #include "roms.h"
 
 #define BTN_PIN 0 // PA0
 
 static Chip8 chip;
 
+// Define UART pins and config
+const uart_config_t debug_uart = {
+    .instance = USART2,
+    .gpio_port = GPIOA,
+    .baud_rate = 115200U,
+    .tx_pin = 2,
+    .rx_pin = 3,
+    .af_num = 7,
+};
+
+// Define SPI TFT Screen pins and config
+const spi_tft_config_t debug_tft = {
+    .gpio_port = GPIOA,
+    .rst_pin = 3,
+    .cs_pin = 4,
+    .sck_pin = 5,
+    .dc_pin = 6,
+    .mosi_pin = 7,
+    .af_num = 5,
+};
+
 // Tables to define Keypad pins
-typedef struct {
-    GPIO_TypeDef *port;
-    uint8_t pin;
-} kp_pin_t;
-static const kp_pin_t kp_rows[4] = {{GPIOE, 13}, {GPIOE, 11}, {GPIOE, 9}, {GPIOE, 7}};
-static const kp_pin_t kp_cols[4] = {{GPIOE, 14}, {GPIOE, 12}, {GPIOE, 10}, {GPIOE, 8}};
-
-static Keypad kp;
-static uint8_t kp_row;
-static uint16_t kp_acc;
-static volatile uint16_t kp_mask;
-
-void kp_hw_init(void)
-{
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOEEN; // Clock on for GPIOE
-    (void)RCC->AHB1ENR;
-
-    for (int i = 0; i < 4; i++) {
-        gpio_output_od(kp_rows[i].port, kp_rows[i].pin);
-        gpio_input_pullup(kp_cols[i].port, kp_cols[i].pin);
-    }
-    keypad_init(&kp);
-    kp_row = 0;
-    kp_rows[0].port->BSRR = 1U << (kp_rows[0].pin + 16U); // Row 0 LOW
-}
-
-void kp_hw_tick(void)
-{
-    uint16_t cols = 0;
-    for (int c = 0; c < 4; c++) {
-        if (!(kp_cols[c].port->IDR & (1U << kp_cols[c].pin))) {
-            cols |= (uint16_t)(1U << c);
-        }
-    }
-    kp_acc |= (uint16_t)(cols << (kp_row * 4U));
-
-    kp_rows[kp_row].port->BSRR = 1U << kp_rows[kp_row].pin; // Release
-    kp_row = (uint8_t)((kp_row + 1U) & 3U);
-    kp_rows[kp_row].port->BSRR = 1U << (kp_rows[kp_row].pin + 16U); // Next row LOW
-
-    if (kp_row == 0) {
-        if (keypad_update(&kp, kp_acc)) {
-            kp_mask = keypad_to_chip8(keypad_pressed(&kp));
-        }
-        kp_acc = 0;
-    }
-}
-
-uint16_t kp_hw_mask(void)
-{
-    return kp_mask;
-}
+const keypad_config_t debug_keypad = {
+    .gpio_port = GPIOE,
+    .kp_rows = {{GPIOE, 13}, {GPIOE, 11}, {GPIOE, 9}, {GPIOE, 7}},
+    .kp_cols = {{GPIOE, 14}, {GPIOE, 12}, {GPIOE, 10}, {GPIOE, 8}},
+};
 
 static void btn_init(void)
 {
@@ -129,31 +102,16 @@ int main(void)
 {
     clock_init_100mhz();
 
-    timebase_init();
+    kp_hw_init(&debug_keypad);
+
     timebase_set_hook(kp_hw_tick);
-    kp_hw_init();
+    timebase_init();
+
     btn_init();
 
-    const uart_config_t debug_uart = {
-        .instance = USART2,
-        .gpio_port = GPIOA,
-        .baud_rate = 115200U,
-        .tx_pin = 2,
-        .rx_pin = 3,
-        .af_num = 7,
-    };
     uart_init(&debug_uart);
     uart_puts("\x1b[2J");
 
-    const spi_tft_config_t debug_tft = {
-        .gpio_port = GPIOA,
-        .rst_pin = 3,
-        .cs_pin = 4,
-        .sck_pin = 5,
-        .dc_pin = 6,
-        .mosi_pin = 7,
-        .af_num = 5,
-    };
     spi_tft_init(&debug_tft);
 
     start_rom(0);

@@ -22,6 +22,8 @@ void enable_gpio_clock(GPIO_TypeDef *port)
         RCC->AHB1ENR |= RCC_AHB1ENR_GPIOCEN;
     else if (port == GPIOD)
         RCC->AHB1ENR |= RCC_AHB1ENR_GPIODEN;
+    else if (port == GPIOE)
+        RCC->AHB1ENR |= RCC_AHB1ENR_GPIOEEN;
 }
 
 void config_af_pin(GPIO_TypeDef *port, uint8_t pin, uint8_t af)
