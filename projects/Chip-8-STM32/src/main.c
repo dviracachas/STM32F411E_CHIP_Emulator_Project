@@ -3,42 +3,19 @@
 #include <string.h>
 #include "stm32f411xe.h"
 #include "stm32f4xx.h"
+#include "gpio.h"
 #include "uart.h"
 #include "clock.h"
 #include "timebase.h"
+#include "spi_tft.h"
 #include "../../Chip-8/core/chip8.h"
 #include "../../Chip-8/core/keypad.h"
 #include "roms.h"
 
 #define BTN_PIN 0 // PA0
 
-// Pins for ILI9341 display
-#define DISP_RST_PIN 3  // PA3
-#define DISP_CS_PIN 4   // PA4
-#define DISP_SCK_PIN 5  // PA5
-#define DISP_DC_PIN 6   // PA6
-#define DISP_MOSI_PIN 7 // PA7
-
-// Macros for setting pins
-#define DISP_RST_HIGH() (GPIOA->BSRR = (1UL << DISP_RST_PIN))
-#define DISP_RST_LOW() (GPIOA->BSRR = (1UL << (DISP_RST_PIN + 16)))
-#define DISP_CS_HIGH() (GPIOA->BSRR = (1UL << DISP_CS_PIN))
-#define DISP_CS_LOW() (GPIOA->BSRR = (1UL << (DISP_CS_PIN + 16)))
-#define DISP_DC_HIGH() (GPIOA->BSRR = (1UL << DISP_DC_PIN))
-#define DISP_DC_LOW() (GPIOA->BSRR = (1UL << (DISP_DC_PIN + 16)))
-
-// Definitions for the screen
-#define DISP_W 320
-#define DISP_H 240
-#define RGB565(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
-#define COLOR_RED 0xF800
-#define COLOR_GREEN 0x07E0
-#define COLOR_BLUE 0x001F
-#define COLOR_BLACK 0x0000
-#define COLOR_WHITE 0xFFFF
-
 #define SCALE 5
-#define OFFSET_Y ((DISP_H - CHIP8_DISP_H * SCALE) / 2)
+#define OFFSET_Y ((TFT_H - CHIP8_DISP_H * SCALE) / 2)
 #define FG RGB565(0x33, 0xFF, 0x66)
 #define BG COLOR_BLACK
 #define STRIP_BYTES (CHIP8_DISP_W * SCALE * 2 * SCALE)
@@ -53,21 +30,6 @@ typedef struct {
 static const kp_pin_t kp_rows[4] = {{GPIOE, 13}, {GPIOE, 11}, {GPIOE, 9}, {GPIOE, 7}};
 static const kp_pin_t kp_cols[4] = {{GPIOE, 14}, {GPIOE, 12}, {GPIOE, 10}, {GPIOE, 8}};
 
-// Functions to asign the pins using yhe defined pin tables
-static void gpio_input_pullup(GPIO_TypeDef *p, uint8_t pin)
-{
-    p->MODER &= ~(3U << (pin * 2U)); // Set pin as input
-    p->PUPDR &= ~(3U << (pin * 2U)); // Clear Pull-up and Pull-Down register
-    p->PUPDR |= (1U << (pin * 2U));  // Set as Pull-up
-}
-
-static void gpio_output_od(GPIO_TypeDef *p, uint8_t pin)
-{
-    p->BSRR = 1U << pin;             // Set pin high
-    p->OTYPER |= 1U << pin;          // Set as open-drain pin
-    p->MODER &= ~(3U << (pin * 2U)); // Clear mode
-    p->MODER |= (1U << (pin * 2U));  // Set as output
-}
 static Keypad kp;
 static uint8_t kp_row;
 static uint16_t kp_acc;
@@ -132,68 +94,6 @@ void print_display(const Chip8 *c)
     }
 }
 
-// Initialize SPI1 peripheral
-static void spi1_init(void)
-{
-    // Enable the necessary clocks for SPI
-    // APB2ENR: Register that enables the clocks of peripherals at APB2ENR
-    // RCC_APB2ENR_SPI1EN: Macro that enables SPI1
-    // GPIOA: Port where other pins are located
-    RCC->APB2ENR |= RCC_APB2ENR_SPI1EN;  // Clock on for SPI1
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN; // Clock on for GPIOA
-    (void)RCC->APB2ENR;                  // Short settle delay
-
-    // Clear GPIOA register and then set the pin modes in the mode register
-    // MODER: 32-bit register that holds the mode of all 16 pins of a port
-    // OSPEEDR: 32-bit register that holds the velocity mode of all 16 pins of a port
-    // AFR: 32-bit register that holds alternate functions for pins. AFR[0] has pins 0-7
-
-    // Set up pins SCK and MOSI
-    GPIOA->MODER &= ~(3U << (DISP_SCK_PIN * 2));  // Set PA5 bits to 00
-    GPIOA->MODER &= ~(3U << (DISP_MOSI_PIN * 2)); // Set PA7 bits to 00
-
-    GPIOA->MODER |= (2U << (DISP_SCK_PIN * 2));  // Set PA5 bits to 10 (Alt. Function)
-    GPIOA->MODER |= (2U << (DISP_MOSI_PIN * 2)); // Set PA7 bits to 10 (Alt. Function)
-
-    GPIOA->OSPEEDR |= (3U << (DISP_SCK_PIN * 2));  // Set PA5 bits to 11 (High speed)
-    GPIOA->OSPEEDR |= (3U << (DISP_MOSI_PIN * 2)); // Set PA7 bits to 11 (High speed)
-
-    GPIOA->AFR[0] &= ~(0xFU << (DISP_SCK_PIN * 4));  // Clear the PA5 4-bit field
-    GPIOA->AFR[0] &= ~(0xFU << (DISP_MOSI_PIN * 4)); // Clear the PA7 4-bit field
-
-    GPIOA->AFR[0] |= (5U << (DISP_SCK_PIN * 4));  // Write 5 = AF5 for PA5 = SPI1
-    GPIOA->AFR[0] |= (5U << (DISP_MOSI_PIN * 4)); // Write 5 = AF5 for PA7 = SPI1
-
-    // Set up CS pin
-    GPIOA->MODER &= ~(3U << (DISP_CS_PIN * 2)); // Set PA4 bits to 00
-    GPIOA->MODER |= (1U << (DISP_CS_PIN * 2));  // Set PA4 bits to 01 (Output)
-    DISP_CS_HIGH();                             // Set PA4 to 1 (CS: Inactive)
-
-    // Set up DC pin
-    GPIOA->MODER &= ~(3U << (DISP_DC_PIN * 2)); // Set PA6 bits to 00
-    GPIOA->MODER |= (1U << (DISP_DC_PIN * 2));  // Set PA6 bits to 01 (Output)
-
-    // Set up RESET pin
-    GPIOA->MODER &= ~(3U << (DISP_RST_PIN * 2)); // Set PA3 bits to 00
-    GPIOA->MODER |= (1U << (DISP_RST_PIN * 2));  // Set PA3 bits to 01 (Output)
-
-    // Set up SPI1 Control 1
-    SPI1->CR1 = 0;                              // Clean register
-    SPI1->CR1 |= SPI_CR1_MSTR;                  // Set as master
-    SPI1->CR1 |= SPI_CR1_SSM;                   // Software slave management
-    SPI1->CR1 |= SPI_CR1_SSI;                   // Internal slave select (Master mode)
-    SPI1->CR1 &= ~(7U << SPI_CR1_DFF_Pos);      // Set baud rate bits to 000 (Fclk/2)
-    SPI1->CR1 &= ~(1U << SPI_CR1_DFF_Pos);      // Set Data frame bit to 0 (8 bits)
-    SPI1->CR1 &= ~(1U << SPI_CR1_LSBFIRST_Pos); // Set LSB bit to 0 (Most significant bit first)
-
-    SPI1->CR1 |= SPI_CR1_SPE; // SPI Enable
-}
-
-// Initialize DMA2 for use with SPI1
-static uint8_t strips[2][STRIP_BYTES];
-static uint8_t snap[CHIP8_DISP_W * CHIP8_DISP_H];
-static volatile bool dma_done;
-
 static struct {
     bool busy;
     bool pending;  // Built strip is waiting for the DMA
@@ -201,181 +101,15 @@ static struct {
     uint8_t built; // Number of CHIP-8 rows built so far
 } rs;
 
-static void dma2_init(void)
-{
-    RCC->AHB1ENR |= RCC_AHB1ENR_DMA2EN;
-    (void)RCC->AHB1ENR;
+// Initialize DMA2 for use with SPI1
+static uint8_t strips[2][STRIP_BYTES];
+static uint8_t snap[CHIP8_DISP_W * CHIP8_DISP_H];
 
-    DMA2_Stream3->CR = 0;
-    while (DMA2_Stream3->CR & DMA_SxCR_EN) {
-    }
-
-    DMA2_Stream3->CR |= (3U << DMA_SxCR_CHSEL_Pos); // Assign Channel 3
-    DMA2_Stream3->CR |= DMA_SxCR_DIR_0;             // Direction Memory-to-peripheral
-    DMA2_Stream3->CR |= DMA_SxCR_MINC;              // Increment memory address
-    DMA2_Stream3->CR |= DMA_SxCR_TCIE;              // Interrupt on transfer complete
-
-    SPI1->CR2 |= SPI_CR2_TXDMAEN; // SPI asks the DMA for data
-    NVIC_EnableIRQ(DMA2_Stream3_IRQn);
-}
-
-static void dma_start(const uint8_t *buf, uint16_t len)
-{
-    DMA2_Stream3->CR &= ~DMA_SxCR_EN;
-    while (DMA2_Stream3->CR & DMA_SxCR_EN) {
-    }
-
-    DMA2->LIFCR = DMA_LIFCR_CTCIF3 | DMA_LIFCR_CHTIF3 | DMA_LIFCR_CTEIF3 | DMA_LIFCR_CDMEIF3 |
-                  DMA_LIFCR_CFEIF3; // Clear stale flags
-
-    DMA2_Stream3->PAR = (uint32_t)&SPI1->DR;
-    DMA2_Stream3->M0AR = (uint32_t)buf;
-    DMA2_Stream3->NDTR = len;
-    DMA2_Stream3->CR |= DMA_SxCR_EN;
-}
-
-void DMA2_Stream3_IRQHandler(void)
-{
-    if (DMA2->LISR & DMA_LISR_TCIF3) {
-        DMA2->LIFCR = DMA_LIFCR_CTCIF3;
-        dma_done = true;
-    }
-    if (DMA2->LISR & DMA_LISR_TEIF3) { // Transfer error
-        DMA2->LIFCR = DMA_LIFCR_CTEIF3;
-    }
-}
-
-static void spi_write(uint8_t b)
-{
-    while (!(SPI1->SR & SPI_SR_TXE)) {
-    }
-    SPI1->DR = b;
-}
-
-static void spi_wait_idle(void)
-{
-    while (!(SPI1->SR & SPI_SR_TXE)) {
-    }
-    while (SPI1->SR & SPI_SR_BSY) {
-    }
-}
-
-static void disp_cmd(uint8_t c)
-{
-    DISP_DC_LOW();
-    DISP_CS_LOW();
-    spi_write(c);
-    spi_wait_idle();
-    DISP_CS_HIGH();
-}
-
-static void disp_data(uint8_t d)
-{
-    DISP_DC_HIGH();
-    DISP_CS_LOW();
-    spi_write(d);
-    spi_wait_idle();
-    DISP_CS_HIGH();
-}
-
-static void disp_rst(void)
-{
-    DISP_RST_HIGH();
-    delay_ms(5);
-    DISP_RST_LOW();
-    delay_ms(20);
-    DISP_RST_HIGH();
-    delay_ms(120);
-}
-
-typedef struct {
-    uint8_t cmd;
-    uint8_t len; // Number of data bytes
-    uint8_t data[16];
-    uint16_t delay_ms;
-} disp_sequence;
-
-static const disp_sequence init_seq[] = {
-    {0x01, 0, {0}, 120},  // Software reset
-    {0x3A, 1, {0x55}, 0}, // Pixel format (16 bits per pixel)
-    {0x36, 1, {0x28}, 0}, // Memory Access Control
-    {0x11, 0, {0}, 120},  // Sleep Out
-    {0x29, 0, {0}, 0},    // Dispay on
-    {0x00, 0, {0}, 0}     // End of sequence
-};
-
-static void disp_execute_seq(const disp_sequence *seq)
-{
-    for (const disp_sequence *step = seq; step->cmd != 0x00; step++) {
-        disp_cmd(step->cmd);
-        for (uint8_t byte = 0; byte < step->len; byte++) {
-            disp_data(step->data[byte]);
-        }
-        delay_ms(step->delay_ms);
-    }
-}
-
-static void disp_init()
-{
-    disp_execute_seq(init_seq);
-};
-
-void disp_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
-{
-    disp_cmd(0x2A);
-    disp_data(x0 >> 8);
-    disp_data(x0 & 0xFF);
-    disp_data(x1 >> 8);
-    disp_data(x1 & 0xFF);
-    disp_cmd(0x2B);
-    disp_data(y0 >> 8);
-    disp_data(y0 & 0xFF);
-    disp_data(y1 >> 8);
-    disp_data(y1 & 0xFF);
-    disp_cmd(0x2C);
-    DISP_DC_HIGH();
-    DISP_CS_LOW();
-};
-
-void disp_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
-{
-    // Clip rectangle to screen
-    if (x >= DISP_W || x >= DISP_W) {
-        return;
-    }
-    uint16_t x1 = x + w;
-    if (x1 >= DISP_W) {
-        x1 = DISP_W;
-    }
-    uint16_t y1 = y + h;
-    if (y1 >= DISP_H) {
-        y1 = DISP_H;
-    }
-    // Fill window
-    disp_set_window(x, y, x1, y1);
-    for (uint32_t n = 0; n < (uint32_t)w * h; n++) {
-        spi_write(color >> 8);
-        spi_write(color & 0xFF);
-    }
-    spi_wait_idle();
-    DISP_CS_HIGH();
-};
-
-void disp_clear(uint16_t color)
-{
-    disp_fill_rect(0, 0, DISP_W, DISP_H, color);
-};
-
-void disp_draw_pixel(uint16_t x, uint16_t y, uint16_t color)
-{
-    disp_fill_rect(x, y, 1, 1, color);
-};
-
+/*
 static uint16_t line[CHIP8_DISP_W * SCALE];
-
-void render(const Chip8 *c)
+void render(const Chip8 *c) // Blocking render, unused at the moment
 {
-    disp_set_window(0, OFFSET_Y, DISP_W - 1, OFFSET_Y + CHIP8_DISP_H * SCALE - 1);
+    disp_set_window(0, OFFSET_Y, TFT_W - 1, OFFSET_Y + CHIP8_DISP_H * SCALE - 1);
 
     for (unsigned y = 0; y < CHIP8_DISP_H; y++) {
         for (unsigned x = 0; x < CHIP8_DISP_W; x++) {
@@ -391,9 +125,8 @@ void render(const Chip8 *c)
             }
         }
     }
-    spi_wait_idle();
-    DISP_CS_HIGH();
-}
+    tft_stream_end();
+} */
 
 static void strip_build(uint8_t *dst, unsigned y)
 {
@@ -427,15 +160,14 @@ bool render_start(Chip8 *c)
     c->display_dirty = false; // Clear before copying
     memcpy(snap, c->display, sizeof snap);
 
-    disp_set_window(0, OFFSET_Y, DISP_W - 1, OFFSET_Y + CHIP8_DISP_H * SCALE - 1);
+    disp_set_window(0, OFFSET_Y, TFT_W - 1, OFFSET_Y + CHIP8_DISP_H * SCALE - 1);
     // Polled SPI is no longer used until the frame ends
 
     rs.busy = true;
-    dma_done = false;
     rs.cur = 0;
     strip_build(strips[0], 0);
-    dma_start(strips[0], STRIP_BYTES); // Row 0 is sending
-    strip_build(strips[1], 1);         // Row 1 is built meanwhile
+    tft_stream_dma(strips[0], STRIP_BYTES); // Row 0 is sending
+    strip_build(strips[1], 1);              // Row 1 is built meanwhile
     rs.built = 2;
     rs.pending = true;
     return true;
@@ -443,45 +175,22 @@ bool render_start(Chip8 *c)
 
 void render_poll(void)
 {
-    if (!rs.busy || !dma_done)
+    if (!rs.busy || !tft_stream_done())
         return;
-    dma_done = false;
 
     if (rs.pending) {
         rs.cur ^= 1;
-        dma_start(strips[rs.cur], STRIP_BYTES);
+        tft_stream_dma(strips[rs.cur], STRIP_BYTES);
         rs.pending = false;
         if (rs.built < CHIP8_DISP_H) {
             strip_build(strips[rs.cur ^ 1], rs.built++);
             rs.pending = true;
         }
     } else { // The last strip is sent
-        while (!(SPI1->SR & SPI_SR_TXE)) {
-        }
-        while (SPI1->SR & SPI_SR_BSY) {
-        }
-        DISP_CS_HIGH();
+        tft_stream_end();
         rs.busy = false;
     }
 }
-
-void disp_selftest()
-{
-    disp_clear(COLOR_BLACK);
-    delay_ms(200);
-    disp_clear(COLOR_RED);
-    delay_ms(200);
-    disp_clear(COLOR_BLUE);
-    delay_ms(200);
-    disp_clear(COLOR_GREEN);
-    delay_ms(200);
-    disp_clear(COLOR_WHITE);
-    delay_ms(200);
-    disp_fill_rect(50, 50, 50, 50, COLOR_RED);
-    disp_fill_rect(200, 50, 50, 50, COLOR_BLUE);
-    disp_fill_rect(50, 150, 50, 50, COLOR_GREEN);
-    disp_fill_rect(200, 150, 50, 50, COLOR_BLACK);
-};
 
 static void btn_init(void)
 {
@@ -557,13 +266,16 @@ int main(void)
     uart_init(&debug_uart);
     uart_puts("\x1b[2J");
 
-    spi1_init();
-    dma2_init();
-
-    disp_rst();
-    disp_init();
-    disp_clear(COLOR_BLACK);
-    // disp_selftest();
+    const spi_tft_config_t debug_tft = {
+        .gpio_port = GPIOA,
+        .rst_pin = 3,
+        .cs_pin = 4,
+        .sck_pin = 5,
+        .dc_pin = 6,
+        .mosi_pin = 7,
+        .af_num = 5,
+    };
+    spi_tft_init(&debug_tft);
 
     start_rom(0);
 
